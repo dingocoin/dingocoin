@@ -8,6 +8,7 @@
 #define BITCOIN_WALLET_WALLET_H
 
 #include "amount.h"
+#include "bip39.h"
 #include "auxpow.h"
 #include "dingocoin-fees.h"
 #include "streams.h"
@@ -579,8 +580,10 @@ private:
 
     void SyncMetaData(std::pair<TxSpends::iterator, TxSpends::iterator>);
 
-    /* the HD chain data model (external chain counters) */
+    /* the HD chain data model (external/internal chain counters) */
     CHDChain hdChain;
+    CHDSeed bip39Seed;
+    bool fHaveBIP39Seed;
 
     bool fFileBacked;
 
@@ -660,6 +663,9 @@ public:
         nLastResend = 0;
         nTimeFirstKey = 0;
         fBroadcastTransactions = false;
+        hdChain.SetNull();
+        bip39Seed = CHDSeed();
+        fHaveBIP39Seed = false;
     }
 
     std::map<uint256, CWalletTx> mapWallet;
@@ -707,8 +713,8 @@ public:
      * keystore implementation
      * Generate a new key
      */
-    CPubKey GenerateNewKey();
-    void DeriveNewChildKey(CKeyMetadata& metadata, CKey& secret);
+    CPubKey GenerateNewKey(bool fInternal = false, int64_t nCreationTime = 0);
+    void DeriveNewChildKey(CKeyMetadata& metadata, CKey& secret, bool fInternal = false);
     //! Adds a key to the store, and saves it to disk.
     bool AddKeyPubKey(const CKey& key, const CPubKey &pubkey) override;
     //! Adds a key to the store, without saving it to disk (used by LoadWallet)
@@ -832,8 +838,8 @@ public:
     static CAmount GetRequiredFee(unsigned int nTxBytes);
 
     bool NewKeyPool();
-    bool TopUpKeyPool(unsigned int kpSize = 0);
-    void ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool);
+    bool TopUpKeyPool(unsigned int kpSize = 0, bool fInternal = false);
+    void ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool, bool fInternal = false);
     void KeepKey(int64_t nIndex);
     void ReturnKey(int64_t nIndex);
     bool GetKeyFromPool(CPubKey &key);
@@ -965,6 +971,14 @@ public:
 
     /* Returns true if HD is enabled */
     bool IsHDEnabled();
+    bool IsBIP44Enabled() const { return hdChain.fBIP39 && fHaveBIP39Seed; }
+    bool SetBIP39Seed(const CKeyingMaterial& seed, uint32_t account = 0);
+    bool CreateBIP39Wallet(SecureString& mnemonic, const SecureString& passphrase, uint32_t account = 0);
+    bool RestoreBIP39Wallet(const SecureString& mnemonic, const SecureString& passphrase, uint32_t account = 0);
+    bool GetBIP39Seed(CKeyingMaterial& seed) const;
+    bool LoadBIP39Seed(const CHDSeed& seed);
+    bool HasBIP39Seed() const { return fHaveBIP39Seed; }
+    bool IsBIP39SeedEncryptionConsistent(bool fWalletEncrypted) const { return !fHaveBIP39Seed || bip39Seed.fEncrypted == fWalletEncrypted; }
 
     /* Generates a new HD master key (will not be activated) */
     CPubKey GenerateNewHDMasterKey();
@@ -980,11 +994,13 @@ protected:
     CWallet* pwallet;
     int64_t nIndex;
     CPubKey vchPubKey;
+    bool fInternal;
 public:
-    CReserveKey(CWallet* pwalletIn)
+    CReserveKey(CWallet* pwalletIn, bool fInternalIn = false)
     {
         nIndex = -1;
         pwallet = pwalletIn;
+        fInternal = fInternalIn;
     }
 
     ~CReserveKey()

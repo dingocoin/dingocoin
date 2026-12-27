@@ -105,6 +105,9 @@ public Q_SLOTS:
     void unlockWallet();
     /** Open the print paper wallets dialog **/
     void printPaperWallets();
+    /** Create or restore a BIP39 recovery phrase wallet. */
+    void createBIP39Wallet();
+    void restoreBIP39Wallet();
 
     /** Show used sending addresses */
     void usedSendingAddresses();

@@ -91,7 +91,7 @@ CAmount WalletModelTransaction::getTotalTransactionAmount()
 
 void WalletModelTransaction::newPossibleKeyChange(CWallet *wallet)
 {
-    keyChange = new CReserveKey(wallet);
+    keyChange = new CReserveKey(wallet, true);
 }
 
 CReserveKey *WalletModelTransaction::getPossibleKeyChange()

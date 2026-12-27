@@ -89,6 +89,8 @@ public Q_SLOTS:
     /** import a private key */
     void importPrivateKey();
     void printPaperWallets();
+    void createBIP39Wallet();
+    void restoreBIP39Wallet();
 
     /** Show used sending addresses */
     void usedSendingAddresses();

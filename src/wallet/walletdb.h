@@ -10,6 +10,7 @@
 #include "primitives/transaction.h"
 #include "wallet/db.h"
 #include "key.h"
+#include "support/allocators/secure.h"
 
 #include <list>
 #include <stdint.h>
@@ -48,8 +49,12 @@ public:
     uint32_t nExternalChainCounter;
     CKeyID masterKeyID; //!< master key hash160
 
-    static const int CURRENT_VERSION = 1;
+    static const int CURRENT_VERSION = 2;
     int nVersion;
+    bool fBIP39;
+    uint32_t nCoinType;
+    uint32_t nAccount;
+    uint32_t nInternalChainCounter;
 
     CHDChain() { SetNull(); }
     ADD_SERIALIZE_METHODS;
@@ -59,6 +64,17 @@ public:
         READWRITE(this->nVersion);
         READWRITE(nExternalChainCounter);
         READWRITE(masterKeyID);
+        if (this->nVersion >= 2) {
+            READWRITE(fBIP39);
+            READWRITE(nCoinType);
+            READWRITE(nAccount);
+            READWRITE(nInternalChainCounter);
+        } else if (ser_action.ForRead()) {
+            fBIP39 = false;
+            nCoinType = 0;
+            nAccount = 0;
+            nInternalChainCounter = 0;
+        }
     }
 
     void SetNull()
@@ -66,6 +82,31 @@ public:
         nVersion = CHDChain::CURRENT_VERSION;
         nExternalChainCounter = 0;
         masterKeyID.SetNull();
+        fBIP39 = false;
+        nCoinType = 0;
+        nAccount = 0;
+        nInternalChainCounter = 0;
+    }
+};
+
+class CHDSeed
+{
+public:
+    static const int CURRENT_VERSION = 1;
+    int nVersion;
+    bool fEncrypted;
+    uint256 nIV;
+    std::vector<unsigned char, secure_allocator<unsigned char> > vchData;
+
+    CHDSeed() : nVersion(CURRENT_VERSION), fEncrypted(false) { nIV.SetNull(); }
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(nVersion);
+        READWRITE(fEncrypted);
+        READWRITE(nIV);
+        READWRITE(vchData);
     }
 };
 
@@ -175,6 +216,7 @@ public:
 
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
+    bool WriteBIP39Seed(const CHDSeed& seed);
 
     static void IncrementUpdateCounter();
     static unsigned int GetUpdateCounter();

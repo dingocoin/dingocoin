@@ -7,6 +7,7 @@
 #include "wallet/wallet.h"
 
 #include "base58.h"
+#include "bip39.h"
 #include "checkpoints.h"
 #include "chain.h"
 #include "dingocoin.h"
@@ -16,6 +17,7 @@
 #include "consensus/consensus.h"
 #include "consensus/validation.h"
 #include "key.h"
+#include "random.h"
 #include "keystore.h"
 #include "validation.h"
 #include "net.h"
@@ -95,7 +97,7 @@ const CWalletTx* CWallet::GetWalletTx(const uint256& hash) const
     return &(it->second);
 }
 
-CPubKey CWallet::GenerateNewKey()
+CPubKey CWallet::GenerateNewKey(bool fInternal, int64_t nCreationTime)
 {
     AssertLockHeld(cs_wallet); // mapKeyMetadata
     bool fCompressed = CanSupportFeature(FEATURE_COMPRPUBKEY); // default to compressed public keys if we want 0.6.0 wallets
@@ -103,12 +105,13 @@ CPubKey CWallet::GenerateNewKey()
     CKey secret;
 
     // Create new metadata
-    int64_t nCreationTime = GetTime();
+    if (nCreationTime == 0)
+        nCreationTime = GetTime();
     CKeyMetadata metadata(nCreationTime);
 
-    // use HD key derivation if HD was enabled during wallet creation
-    if (IsHDEnabled()) {
-        DeriveNewChildKey(metadata, secret);
+    // BIP39 wallets use BIP44; legacy HD wallets retain their historical path.
+    if (IsBIP44Enabled() || IsHDEnabled()) {
+        DeriveNewChildKey(metadata, secret, fInternal);
     } else {
         secret.MakeNewKey(fCompressed);
     }
@@ -128,8 +131,34 @@ CPubKey CWallet::GenerateNewKey()
     return pubkey;
 }
 
-void CWallet::DeriveNewChildKey(CKeyMetadata& metadata, CKey& secret)
+void CWallet::DeriveNewChildKey(CKeyMetadata& metadata, CKey& secret, bool fInternal)
 {
+    if (IsBIP44Enabled()) {
+        CKeyingMaterial seedMaterial;
+        if (!GetBIP39Seed(seedMaterial))
+            throw std::runtime_error(std::string(__func__) + ": BIP39 seed unavailable (wallet locked or corrupt)");
+        SecureBytes seed(seedMaterial.begin(), seedMaterial.end());
+        memory_cleanse(seedMaterial.data(), seedMaterial.size());
+
+        const uint32_t childIndex = fInternal ? hdChain.nInternalChainCounter : hdChain.nExternalChainCounter;
+        const uint32_t change = fInternal ? 1 : 0;
+        if (!DeriveDingocoinBIP44PrivateKey(seed, hdChain.nAccount, change, childIndex, secret)) {
+            memory_cleanse(seed.data(), seed.size());
+            throw std::runtime_error(std::string(__func__) + ": BIP44 external key derivation failed");
+        }
+        memory_cleanse(seed.data(), seed.size());
+
+        metadata.hdKeypath = strprintf("m/44'/%u'/%u'/%u/%u",
+            hdChain.nCoinType, hdChain.nAccount, change, childIndex);
+        metadata.hdMasterKeyID.SetNull();
+        if (fInternal)
+            hdChain.nInternalChainCounter++;
+        else
+            hdChain.nExternalChainCounter++;
+        if (fFileBacked && !CWalletDB(strWalletFile).WriteHDChain(hdChain))
+            throw std::runtime_error(std::string(__func__) + ": Writing BIP44 chain model failed");
+        return;
+    }
     // for now we use a fixed keypath scheme of m/0'/0'/k
     CKey key;                      //master key seed (256bit)
     CExtKey masterKey;             //hd master key
@@ -649,6 +678,32 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             assert(false);
         }
 
+        // Encrypt a persisted BIP39 seed in the same database transaction as
+        // the private keys. Never leave a plaintext seed in an encrypted wallet.
+        CHDSeed encryptedBIP39Seed = bip39Seed;
+        const bool fEncryptBIP39Seed = fHaveBIP39Seed && !bip39Seed.fEncrypted;
+        if (fEncryptBIP39Seed) {
+            CKeyingMaterial plaintextSeed(bip39Seed.vchData.begin(), bip39Seed.vchData.end());
+            encryptedBIP39Seed.vchData.clear();
+            if (!EncryptWalletSecretWithKey(vMasterKey, plaintextSeed, bip39Seed.nIV, encryptedBIP39Seed.vchData)) {
+                memory_cleanse(plaintextSeed.data(), plaintextSeed.size());
+                if (fFileBacked) {
+                    pwalletdbEncryption->TxnAbort();
+                    delete pwalletdbEncryption;
+                    pwalletdbEncryption = NULL;
+                }
+                assert(false);
+            }
+            memory_cleanse(plaintextSeed.data(), plaintextSeed.size());
+            encryptedBIP39Seed.fEncrypted = true;
+            if (fFileBacked && !pwalletdbEncryption->WriteBIP39Seed(encryptedBIP39Seed)) {
+                pwalletdbEncryption->TxnAbort();
+                delete pwalletdbEncryption;
+                pwalletdbEncryption = NULL;
+                assert(false);
+            }
+        }
+
         // Encryption was introduced in version 0.4.0
         SetMinVersion(FEATURE_WALLETCRYPT, pwalletdbEncryption, true);
 
@@ -668,8 +723,12 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         Lock();
         Unlock(strWalletPassphrase);
 
-        // if we are using HD, replace the HD master key (seed) with a new one
-        if (IsHDEnabled()) {
+        if (fEncryptBIP39Seed)
+            bip39Seed = encryptedBIP39Seed;
+
+        // Legacy HD wallets rotate their 32-byte master key after encryption.
+        // BIP39 wallets retain their separately encrypted 64-byte seed.
+        if (IsHDEnabled() && !IsBIP44Enabled()) {
             CKey key;
             CPubKey masterPubKey = GenerateNewHDMasterKey();
             if (!SetHDMasterKey(masterPubKey))
@@ -1404,6 +1463,11 @@ bool CWallet::SetHDMasterKey(const CPubKey& pubkey)
 
 bool CWallet::SetHDChain(const CHDChain& chain, bool memonly)
 {
+    if (chain.fBIP39 && (chain.nCoinType != DINGO_BIP44_COIN_TYPE ||
+        chain.nAccount >= BIP32_HARDENED_KEY_LIMIT ||
+        chain.nExternalChainCounter >= BIP32_HARDENED_KEY_LIMIT ||
+        chain.nInternalChainCounter >= BIP32_HARDENED_KEY_LIMIT))
+        return false;
     LOCK(cs_wallet);
     if (!memonly && !CWalletDB(strWalletFile).WriteHDChain(chain))
         throw runtime_error(std::string(__func__) + ": writing chain failed");
@@ -1416,6 +1480,191 @@ bool CWallet::IsHDEnabled()
 {
     return !hdChain.masterKeyID.IsNull();
 }
+
+
+bool CWallet::SetBIP39Seed(const CKeyingMaterial& seed, uint32_t account)
+{
+    if (seed.size() != 64 || account >= BIP32_HARDENED_KEY_LIMIT)
+        return false;
+
+    LOCK(cs_wallet);
+    if (fHaveBIP39Seed || !mapWallet.empty())
+        return false;
+
+    // A brand-new wallet may already have its first-run default key and
+    // random keypool. Permit only those unspent initialization keys; reject
+    // any additional imported keys before switching its derivation scheme.
+    std::set<CKeyID> allowedKeys;
+    if (vchDefaultKey.IsValid())
+        allowedKeys.insert(vchDefaultKey.GetID());
+    // The default first-run wallet may also contain its unused legacy HD master key.
+    if (!hdChain.masterKeyID.IsNull())
+        allowedKeys.insert(hdChain.masterKeyID);
+    if (fFileBacked) {
+        CWalletDB keypooldb(strWalletFile);
+        for (std::set<int64_t>::const_iterator it = setKeyPool.begin(); it != setKeyPool.end(); ++it) {
+            CKeyPool pool;
+            if (!keypooldb.ReadPool(*it, pool))
+                return false;
+            allowedKeys.insert(pool.vchPubKey.GetID());
+        }
+    }
+    std::set<CKeyID> existingKeys;
+    GetKeys(existingKeys);
+    for (std::set<CKeyID>::const_iterator it = existingKeys.begin(); it != existingKeys.end(); ++it)
+        if (allowedKeys.count(*it) == 0)
+            return false;
+
+    CHDSeed newSeed;
+    newSeed.nIV = GetRandHash();
+    if (IsCrypted()) {
+        if (!EncryptWalletSecret(seed, newSeed.nIV, newSeed.vchData))
+            return false;
+        newSeed.fEncrypted = true;
+    } else {
+        newSeed.vchData.assign(seed.begin(), seed.end());
+    }
+
+    CHDChain newChain = hdChain;
+    newChain.nVersion = CHDChain::CURRENT_VERSION;
+    newChain.masterKeyID.SetNull();
+    newChain.fBIP39 = true;
+    newChain.nCoinType = DINGO_BIP44_COIN_TYPE;
+    newChain.nAccount = account;
+    newChain.nExternalChainCounter = 0;
+    newChain.nInternalChainCounter = 0;
+
+    if (fFileBacked) {
+        CWalletDB walletdb(strWalletFile);
+        if (!walletdb.TxnBegin())
+            return false;
+        BOOST_FOREACH(int64_t nIndex, setKeyPool) {
+            if (!walletdb.ErasePool(nIndex)) {
+                walletdb.TxnAbort();
+                return false;
+            }
+        }
+        if (!walletdb.WriteBIP39Seed(newSeed) || !walletdb.WriteHDChain(newChain)) {
+            walletdb.TxnAbort();
+            return false;
+        }
+        if (!walletdb.TxnCommit())
+            return false;
+    }
+
+    setKeyPool.clear();
+    bip39Seed = newSeed;
+    fHaveBIP39Seed = true;
+    hdChain = newChain;
+    SetMinVersion(FEATURE_HD);
+    return true;
+}
+
+bool CWallet::CreateBIP39Wallet(SecureString& mnemonic, const SecureString& passphrase, uint32_t account)
+{
+    mnemonic.clear();
+    if (!GenerateMnemonic(mnemonic, 128))
+        return false;
+
+    SecureBytes seed;
+    if (!MnemonicToSeed(mnemonic, passphrase, seed)) {
+        if (!mnemonic.empty()) memory_cleanse(&mnemonic[0], mnemonic.size());
+        mnemonic.clear();
+        return false;
+    }
+
+    bool result = SetBIP39Seed(seed, account);
+    memory_cleanse(seed.data(), seed.size());
+    if (!result) {
+        if (!mnemonic.empty()) memory_cleanse(&mnemonic[0], mnemonic.size());
+        mnemonic.clear();
+        return false;
+    }
+
+    CPubKey defaultKey;
+    {
+        LOCK(cs_wallet);
+        defaultKey = GenerateNewKey(false);
+    }
+    if (!SetDefaultKey(defaultKey))
+        return false;
+    if (fFileBacked && !SetAddressBook(defaultKey.GetID(), "", "receive"))
+        return false;
+    return true;
+}
+
+bool CWallet::RestoreBIP39Wallet(const SecureString& mnemonic, const SecureString& passphrase, uint32_t account)
+{
+    // Validate the complete phrase before deriving or mutating wallet state.
+    if (!ValidateMnemonic(mnemonic))
+        return false;
+
+    SecureBytes seed;
+    if (!MnemonicToSeed(mnemonic, passphrase, seed))
+        return false;
+
+    bool result = SetBIP39Seed(seed, account);
+    memory_cleanse(seed.data(), seed.size());
+    if (!result)
+        return false;
+
+    CPubKey defaultKey;
+    {
+        LOCK(cs_wallet);
+        defaultKey = GenerateNewKey(false, 1);
+    }
+    if (!SetDefaultKey(defaultKey))
+        return false;
+    if (fFileBacked && !SetAddressBook(defaultKey.GetID(), "", "receive"))
+        return false;
+
+    // Force the next wallet startup to rescan from genesis. Restored phrases
+    // may belong to wallets whose first-used address predates this wallet file.
+    if (fFileBacked && !fPruneMode && chainActive.Genesis()) {
+        CBlockLocator locator;
+        locator.vHave.push_back(chainActive.Genesis()->GetBlockHash());
+        SetBestChain(locator);
+    }
+    return true;
+}
+
+bool CWallet::GetBIP39Seed(CKeyingMaterial& seed) const
+{
+    LOCK(cs_wallet);
+    if (!fHaveBIP39Seed)
+        return false;
+    if (!bip39Seed.fEncrypted) {
+        if (bip39Seed.vchData.size() != 64)
+            return false;
+        seed.assign(bip39Seed.vchData.begin(), bip39Seed.vchData.end());
+        return true;
+    }
+    if (!DecryptWalletSecret(bip39Seed.vchData, bip39Seed.nIV, seed))
+        return false;
+    if (seed.size() != 64) {
+        memory_cleanse(seed.data(), seed.size());
+        seed.clear();
+        return false;
+    }
+    return true;
+}
+
+bool CWallet::LoadBIP39Seed(const CHDSeed& seed)
+{
+    if (seed.nVersion != CHDSeed::CURRENT_VERSION)
+        return false;
+    if (seed.fEncrypted) {
+        // AES-256-CBC with PKCS#7 padding expands a 64-byte seed to 80 bytes.
+        if (seed.vchData.size() != 80)
+            return false;
+    } else if (seed.vchData.size() != 64) {
+        return false;
+    }
+    bip39Seed = seed;
+    fHaveBIP39Seed = true;
+    return true;
+}
+
 
 int64_t CWalletTx::GetTxTime() const
 {
@@ -2351,7 +2600,7 @@ bool CWallet::FundTransaction(CMutableTransaction& tx, CAmount& nFeeRet, bool ov
     BOOST_FOREACH(const CTxIn& txin, tx.vin)
         coinControl.Select(txin.prevout);
 
-    CReserveKey reservekey(this);
+    CReserveKey reservekey(this, true);
     CWalletTx wtx;
     if (!CreateTransaction(vecSend, wtx, reservekey, nFeeRet, nChangePosInOut, strFailReason, &coinControl, false))
         return false;
@@ -3097,15 +3346,22 @@ bool CWallet::NewKeyPool()
         for (int i = 0; i < nKeys; i++)
         {
             int64_t nIndex = i+1;
-            walletdb.WritePool(nIndex, CKeyPool(GenerateNewKey()));
+            walletdb.WritePool(nIndex, CKeyPool(GenerateNewKey(false)));
             setKeyPool.insert(nIndex);
+        }
+        if (IsBIP44Enabled()) {
+            for (int i = 0; i < nKeys; i++) {
+                int64_t nIndex = -(i+2);
+                walletdb.WritePool(nIndex, CKeyPool(GenerateNewKey(true)));
+                setKeyPool.insert(nIndex);
+            }
         }
         LogPrintf("CWallet::NewKeyPool wrote %d new keys\n", nKeys);
     }
     return true;
 }
 
-bool CWallet::TopUpKeyPool(unsigned int kpSize)
+bool CWallet::TopUpKeyPool(unsigned int kpSize, bool fInternal)
 {
     {
         LOCK(cs_wallet);
@@ -3122,21 +3378,25 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
         else
             nTargetSize = max(GetArg("-keypool", DEFAULT_KEYPOOL_SIZE), (int64_t) 0);
 
-        while (setKeyPool.size() < (nTargetSize + 1))
-        {
-            int64_t nEnd = 1;
-            if (!setKeyPool.empty())
-                nEnd = *(--setKeyPool.end()) + 1;
-            if (!walletdb.WritePool(nEnd, CKeyPool(GenerateNewKey())))
+        unsigned int nPoolSize = 0;
+        int64_t nEnd = fInternal ? -2 : 1;
+        for (std::set<int64_t>::const_iterator it = setKeyPool.begin(); it != setKeyPool.end(); ++it) {
+            if (fInternal && *it < 0) { ++nPoolSize; if (*it <= nEnd) nEnd = *it - 1; }
+            if (!fInternal && *it > 0) { ++nPoolSize; if (*it >= nEnd) nEnd = *it + 1; }
+        }
+        while (nPoolSize < (nTargetSize + 1)) {
+            if (!walletdb.WritePool(nEnd, CKeyPool(GenerateNewKey(fInternal))))
                 throw runtime_error(std::string(__func__) + ": writing generated key failed");
             setKeyPool.insert(nEnd);
             LogPrintf("keypool added key %d, size=%u\n", nEnd, setKeyPool.size());
+            nPoolSize++;
+            nEnd += fInternal ? -1 : 1;
         }
     }
     return true;
 }
 
-void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool)
+void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool, bool fInternal)
 {
     nIndex = -1;
     keypool.vchPubKey = CPubKey();
@@ -3144,16 +3404,22 @@ void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool)
         LOCK(cs_wallet);
 
         if (!IsLocked())
-            TopUpKeyPool();
+            TopUpKeyPool(0, fInternal);
 
-        // Get the oldest key
-        if(setKeyPool.empty())
+        // Select the oldest key from the requested BIP44 branch.
+        if (fInternal) {
+            for (std::set<int64_t>::const_reverse_iterator it = setKeyPool.rbegin(); it != setKeyPool.rend(); ++it)
+                if (*it < 0) { nIndex = *it; break; }
+        } else {
+            for (std::set<int64_t>::const_iterator it = setKeyPool.begin(); it != setKeyPool.end(); ++it)
+                if (*it > 0) { nIndex = *it; break; }
+        }
+        if (nIndex == -1)
             return;
 
         CWalletDB walletdb(strWalletFile);
 
-        nIndex = *(setKeyPool.begin());
-        setKeyPool.erase(setKeyPool.begin());
+        setKeyPool.erase(nIndex);
         if (!walletdb.ReadPool(nIndex, keypool))
             throw runtime_error(std::string(__func__) + ": read failed");
         if (!HaveKey(keypool.vchPubKey.GetID()))
@@ -3207,18 +3473,21 @@ int64_t CWallet::GetOldestKeyPoolTime()
 {
     LOCK(cs_wallet);
 
-    // if the keypool is empty, return <NOW>
     if (setKeyPool.empty())
         return GetTime();
 
-    // load oldest key from keypool, get time and return
-    CKeyPool keypool;
+    // BIP44 stores internal pool indices as negative DB keys. Index ordering
+    // therefore no longer corresponds to key age; inspect every pool entry.
     CWalletDB walletdb(strWalletFile);
-    int64_t nIndex = *(setKeyPool.begin());
-    if (!walletdb.ReadPool(nIndex, keypool))
-        throw runtime_error(std::string(__func__) + ": read oldest key in keypool failed");
-    assert(keypool.vchPubKey.IsValid());
-    return keypool.nTime;
+    int64_t nOldestTime = GetTime();
+    BOOST_FOREACH(const int64_t& nIndex, setKeyPool) {
+        CKeyPool keypool;
+        if (!walletdb.ReadPool(nIndex, keypool))
+            throw runtime_error(std::string(__func__) + ": read keypool entry failed");
+        assert(keypool.vchPubKey.IsValid());
+        nOldestTime = std::min(nOldestTime, keypool.nTime);
+    }
+    return nOldestTime;
 }
 
 std::map<CTxDestination, CAmount> CWallet::GetAddressBalances()
@@ -3404,7 +3673,7 @@ bool CReserveKey::GetReservedKey(CPubKey& pubkey)
     if (nIndex == -1)
     {
         CKeyPool keypool;
-        pwallet->ReserveKeyFromKeyPool(nIndex, keypool);
+        pwallet->ReserveKeyFromKeyPool(nIndex, keypool, fInternal);
         if (nIndex != -1)
             vchPubKey = keypool.vchPubKey;
         else {
@@ -3755,7 +4024,7 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
     if (fFirstRun)
     {
         // Create new keyUser and set as default key
-        if (GetBoolArg("-usehd", DEFAULT_USE_HD_WALLET) && !walletInstance->IsHDEnabled()) {
+        if (GetBoolArg("-usehd", DEFAULT_USE_HD_WALLET) && !walletInstance->IsHDEnabled() && !walletInstance->IsBIP44Enabled()) {
             // generate a new master key
             CPubKey masterPubKey = walletInstance->GenerateNewHDMasterKey();
             if (!walletInstance->SetHDMasterKey(masterPubKey))
@@ -3774,11 +4043,11 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
     }
     else if (IsArgSet("-usehd")) {
         bool useHD = GetBoolArg("-usehd", DEFAULT_USE_HD_WALLET);
-        if (walletInstance->IsHDEnabled() && !useHD) {
+        if ((walletInstance->IsHDEnabled() || walletInstance->IsBIP44Enabled()) && !useHD) {
             InitError(strprintf(_("Error loading %s: You can't disable HD on a already existing HD wallet"), walletFile));
             return NULL;
         }
-        if (!walletInstance->IsHDEnabled() && useHD) {
+        if (!walletInstance->IsHDEnabled() && !walletInstance->IsBIP44Enabled() && useHD) {
             InitError(strprintf(_("Error loading %s: You can't enable HD on a already existing non-HD wallet"), walletFile));
             return NULL;
         }

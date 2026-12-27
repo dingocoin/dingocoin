@@ -724,9 +724,49 @@ bool WalletModel::isWalletEnabled()
    return !GetBoolArg("-disablewallet", DEFAULT_DISABLE_WALLET);
 }
 
+static SecureString ToSecureNormalizedUtf8(const QString& value)
+{
+    QByteArray normalized = value.normalized(QString::NormalizationForm_KD).toUtf8();
+    SecureString secureValue(normalized.constData(), normalized.size());
+    if (!normalized.isEmpty())
+        memory_cleanse(normalized.data(), normalized.size());
+    return secureValue;
+}
+
 bool WalletModel::hdEnabled() const
 {
-    return wallet->IsHDEnabled();
+    return wallet->IsHDEnabled() || wallet->IsBIP44Enabled();
+}
+
+bool WalletModel::bip39Enabled() const
+{
+    return wallet->IsBIP44Enabled();
+}
+
+bool WalletModel::createBIP39Wallet(QString& mnemonic, const QString& passphrase)
+{
+    SecureString securePassphrase = ToSecureNormalizedUtf8(passphrase);
+    SecureString secureMnemonic;
+    const bool result = wallet->CreateBIP39Wallet(secureMnemonic, securePassphrase);
+    if (result)
+        mnemonic = QString::fromUtf8(secureMnemonic.data(), secureMnemonic.size());
+    if (!secureMnemonic.empty())
+        memory_cleanse(&secureMnemonic[0], secureMnemonic.size());
+    if (!securePassphrase.empty())
+        memory_cleanse(&securePassphrase[0], securePassphrase.size());
+    return result;
+}
+
+bool WalletModel::restoreBIP39Wallet(const QString& mnemonic, const QString& passphrase)
+{
+    SecureString secureMnemonic = ToSecureNormalizedUtf8(mnemonic);
+    SecureString securePassphrase = ToSecureNormalizedUtf8(passphrase);
+    const bool result = wallet->RestoreBIP39Wallet(secureMnemonic, securePassphrase);
+    if (!secureMnemonic.empty())
+        memory_cleanse(&secureMnemonic[0], secureMnemonic.size());
+    if (!securePassphrase.empty())
+        memory_cleanse(&securePassphrase[0], securePassphrase.size());
+    return result;
 }
 
 int WalletModel::getDefaultConfirmTarget() const

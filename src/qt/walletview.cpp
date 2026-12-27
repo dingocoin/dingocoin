@@ -29,6 +29,14 @@
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QProgressDialog>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QCheckBox>
+#include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -347,6 +355,107 @@ void WalletView::showProgress(const QString &title, int nProgress)
 void WalletView::requestedSyncWarningInfo()
 {
     Q_EMIT outOfSyncWarningClicked();
+}
+
+
+void WalletView::createBIP39Wallet()
+{
+    if (!walletModel)
+        return;
+
+    const QMessageBox::StandardButton proceed = QMessageBox::warning(this,
+        tr("Create recovery phrase wallet"),
+        tr("This creates a new BIP39 wallet using a 12-word recovery phrase.\n\n"
+           "Only use this on a new wallet with no funds or transactions. "
+           "The recovery phrase controls all wallet funds. Anyone who obtains it can spend them.\n\n"
+           "You must write the phrase down and store it offline. It cannot be shown again."),
+        QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (proceed != QMessageBox::Ok)
+        return;
+
+    QString mnemonic;
+    if (!walletModel->createBIP39Wallet(mnemonic)) {
+        Q_EMIT message(tr("Wallet creation failed"),
+            tr("The wallet could not be converted to a BIP39 recovery phrase wallet. "
+               "It may already contain keys or transactions."), CClientUIInterface::MSG_ERROR);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Your 12-word recovery phrase"));
+    dialog.setMinimumWidth(480);
+    QVBoxLayout *layout = new QVBoxLayout(&dialog);
+    QLabel *warning = new QLabel(tr("Write these 12 words down in order and keep them somewhere safe and offline. "
+        "Do not take a screenshot, email them, or share them. This is the only time the wallet will display this phrase."));
+    warning->setWordWrap(true);
+    layout->addWidget(warning);
+    QPlainTextEdit *phrase = new QPlainTextEdit(&dialog);
+    phrase->setPlainText(mnemonic);
+    phrase->setReadOnly(true);
+    phrase->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    phrase->setMinimumHeight(100);
+    layout->addWidget(phrase);
+    QCheckBox *confirmed = new QCheckBox(tr("I have written down and securely stored this recovery phrase."), &dialog);
+    layout->addWidget(confirmed);
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+    layout->addWidget(buttons);
+    connect(confirmed, &QCheckBox::toggled, buttons->button(QDialogButtonBox::Ok), &QWidget::setEnabled);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    dialog.exec();
+
+    phrase->clear();
+    if (!mnemonic.isEmpty())
+        mnemonic.fill(QChar(0));
+    if (!confirmed->isChecked()) {
+        Q_EMIT message(tr("Recovery phrase not confirmed"),
+            tr("The wallet was created, but you did not confirm that the recovery phrase was backed up. "
+               "Do not receive funds until you have securely backed it up."), CClientUIInterface::MSG_WARNING);
+    } else {
+        Q_EMIT message(tr("Recovery phrase backed up"),
+            tr("Your BIP39 wallet is ready. Keep the recovery phrase offline and never share it."),
+            CClientUIInterface::MSG_INFORMATION);
+    }
+}
+
+void WalletView::restoreBIP39Wallet()
+{
+    if (!walletModel)
+        return;
+
+    bool ok = false;
+    QString mnemonic = QInputDialog::getMultiLineText(this,
+        tr("Restore recovery phrase wallet"),
+        tr("Enter your 12-word BIP39 recovery phrase:"), QString(), &ok);
+    if (!ok) {
+        mnemonic.fill(QChar(0));
+        return;
+    }
+
+    QString passphrase = QInputDialog::getText(this,
+        tr("BIP39 passphrase"),
+        tr("Optional BIP39 passphrase (leave blank if you did not set one):"),
+        QLineEdit::Password, QString(), &ok);
+    if (!ok) {
+        mnemonic.fill(QChar(0));
+        passphrase.fill(QChar(0));
+        return;
+    }
+
+    const bool restored = walletModel->restoreBIP39Wallet(mnemonic, passphrase);
+    mnemonic.fill(QChar(0));
+    passphrase.fill(QChar(0));
+    if (!restored) {
+        QMessageBox::critical(this, tr("Recovery failed"),
+            tr("The recovery phrase is invalid, or this wallet is not empty. "
+               "Restore into a new, empty wallet. Check the optional BIP39 passphrase."));
+        return;
+    }
+
+    QMessageBox::information(this, tr("Recovery phrase accepted"),
+        tr("The wallet keys have been restored using the Dogecoin-compatible BIP44 path (coin type 3). "
+           "A blockchain rescan is required to find previous transactions. "
+           "Restart Dingocoin Core to begin the rescan. Make sure this node has the required blockchain history."));
 }
 
 void WalletView::printPaperWallets()

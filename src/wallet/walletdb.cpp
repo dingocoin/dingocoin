@@ -528,6 +528,15 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 return false;
             }
         }
+        else if (strType == "bip39seed")
+        {
+            CHDSeed seed;
+            ssValue >> seed;
+            if (!pwallet->LoadBIP39Seed(seed)) {
+                strErr = "Error reading wallet database: BIP39 seed record corrupt";
+                return false;
+            }
+        }
         else if (strType == "hdchain")
         {
             CHDChain chain;
@@ -548,7 +557,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 static bool IsKeyType(string strType)
 {
     return (strType== "key" || strType == "wkey" ||
-            strType == "mkey" || strType == "ckey");
+            strType == "mkey" || strType == "ckey" || strType == "bip39seed");
 }
 
 DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
@@ -626,6 +635,15 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     // upgrading, we don't want to make it worse.
     if (result != DB_LOAD_OK)
         return result;
+
+    if (pwallet->HasBIP39Seed() != pwallet->GetHDChain().fBIP39) {
+        LogPrintf("Wallet BIP39 seed and HD-chain metadata do not match\n");
+        return DB_CORRUPT;
+    }
+    if (!pwallet->IsBIP39SeedEncryptionConsistent(wss.fIsEncrypted)) {
+        LogPrintf("Wallet BIP39 seed encryption state does not match wallet encryption state\n");
+        return DB_CORRUPT;
+    }
 
     LogPrintf("nFileVersion = %d\n", wss.nFileVersion);
 
@@ -949,6 +967,12 @@ bool CWalletDB::WriteHDChain(const CHDChain& chain)
 {
     nWalletDBUpdateCounter++;
     return Write(std::string("hdchain"), chain);
+}
+
+bool CWalletDB::WriteBIP39Seed(const CHDSeed& seed)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::string("bip39seed"), seed);
 }
 
 void CWalletDB::IncrementUpdateCounter()

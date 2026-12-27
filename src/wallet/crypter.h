@@ -172,6 +172,16 @@ public:
     }
     bool GetKey(const CKeyID &address, CKey& keyOut) const;
     bool GetPubKey(const CKeyID &address, CPubKey& vchPubKeyOut) const;
+
+    // Encrypt/decrypt wallet-owned secrets (such as a BIP39 seed) with the
+    // same master key used for private keys. The caller supplies a unique IV.
+    static bool EncryptWalletSecretWithKey(const CKeyingMaterial& masterKey,
+        const CKeyingMaterial& plaintext, const uint256& iv,
+        std::vector<unsigned char, secure_allocator<unsigned char> >& ciphertext);
+    bool EncryptWalletSecret(const CKeyingMaterial& plaintext, const uint256& iv,
+        std::vector<unsigned char, secure_allocator<unsigned char> >& ciphertext) const;
+    bool DecryptWalletSecret(const std::vector<unsigned char, secure_allocator<unsigned char> >& ciphertext,
+        const uint256& iv, CKeyingMaterial& plaintext) const;
     void GetKeys(std::set<CKeyID> &setAddress) const
     {
         if (!IsCrypted())

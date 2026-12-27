@@ -180,6 +180,20 @@ void WalletFrame::unlockWallet()
         walletView->unlockWallet();
 }
 
+void WalletFrame::createBIP39Wallet()
+{
+    WalletView *walletView = currentWalletView();
+    if (walletView)
+        walletView->createBIP39Wallet();
+}
+
+void WalletFrame::restoreBIP39Wallet()
+{
+    WalletView *walletView = currentWalletView();
+    if (walletView)
+        walletView->restoreBIP39Wallet();
+}
+
 void WalletFrame::printPaperWallets()
 {
     WalletView *walletView = currentWalletView();
