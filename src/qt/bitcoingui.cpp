@@ -108,6 +108,8 @@ BitcoinGUI::BitcoinGUI(const PlatformStyle *_platformStyle, const NetworkStyle *
     toggleHideAction(0),
     encryptWalletAction(0),
     backupWalletAction(0),
+    createBIP39WalletAction(0),
+    restoreBIP39WalletAction(0),
     changePassphraseAction(0),
     aboutQtAction(0),
     openRPCConsoleAction(0),
@@ -366,6 +368,10 @@ void BitcoinGUI::createActions()
     encryptWalletAction->setStatusTip(tr("Encrypt the private keys that belong to your wallet"));
     encryptWalletAction->setCheckable(true);
     backupWalletAction = new QAction(platformStyle->TextColorIcon(":/icons/filesave"), tr("&Backup Wallet..."), this);
+    createBIP39WalletAction = new QAction(tr("Create &Recovery Phrase Wallet..."), this);
+    createBIP39WalletAction->setStatusTip(tr("Create a new wallet with a 12-word BIP39 recovery phrase"));
+    restoreBIP39WalletAction = new QAction(tr("&Restore from Recovery Phrase..."), this);
+    restoreBIP39WalletAction->setStatusTip(tr("Restore a wallet from a BIP39 recovery phrase"));
     backupWalletAction->setStatusTip(tr("Backup wallet to another location"));
     changePassphraseAction = new QAction(platformStyle->TextColorIcon(":/icons/key"), tr("&Change Passphrase..."), this);
     changePassphraseAction->setStatusTip(tr("Change the passphrase used for wallet encryption"));
@@ -411,6 +417,8 @@ void BitcoinGUI::createActions()
     {
         connect(encryptWalletAction, SIGNAL(triggered(bool)), walletFrame, SLOT(encryptWallet(bool)));
         connect(backupWalletAction, SIGNAL(triggered()), walletFrame, SLOT(backupWallet()));
+        connect(createBIP39WalletAction, SIGNAL(triggered()), walletFrame, SLOT(createBIP39Wallet()));
+        connect(restoreBIP39WalletAction, SIGNAL(triggered()), walletFrame, SLOT(restoreBIP39Wallet()));
         connect(changePassphraseAction, SIGNAL(triggered()), walletFrame, SLOT(changePassphrase()));
         connect(signMessageAction, SIGNAL(triggered()), this, SLOT(gotoSignMessageTab()));
         connect(verifyMessageAction, SIGNAL(triggered()), this, SLOT(gotoVerifyMessageTab()));
@@ -442,6 +450,9 @@ void BitcoinGUI::createMenuBar()
     {
         file->addAction(openAction);
         file->addAction(backupWalletAction);
+        file->addSeparator();
+        file->addAction(createBIP39WalletAction);
+        file->addAction(restoreBIP39WalletAction);
         file->addAction(signMessageAction);
         file->addAction(verifyMessageAction);
         file->addAction(paperWalletAction);
@@ -585,6 +596,8 @@ void BitcoinGUI::setWalletActionsEnabled(bool enabled)
     historyAction->setEnabled(enabled);
     encryptWalletAction->setEnabled(enabled);
     backupWalletAction->setEnabled(enabled);
+    createBIP39WalletAction->setEnabled(enabled);
+    restoreBIP39WalletAction->setEnabled(enabled);
     changePassphraseAction->setEnabled(enabled);
     signMessageAction->setEnabled(enabled);
     verifyMessageAction->setEnabled(enabled);

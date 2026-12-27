@@ -210,6 +210,9 @@ public:
     static bool isWalletEnabled();
 
     bool hdEnabled() const;
+    bool createBIP39Wallet(QString& mnemonic, const QString& passphrase = QString());
+    bool restoreBIP39Wallet(const QString& mnemonic, const QString& passphrase = QString());
+    bool bip39Enabled() const;
 
     int getDefaultConfirmTarget() const;
 

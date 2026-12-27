@@ -242,6 +242,9 @@ endif
 libdingocoin_wallet_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
 libdingocoin_wallet_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 libdingocoin_wallet_a_SOURCES = \
+  bip39.cpp \
+  bip39.h \
+  bip39/wordlist.h \
   wallet/crypter.cpp \
   wallet/db.cpp \
   wallet/rpcdump.cpp \
@@ -398,10 +401,10 @@ endif
 
 dingocoind_LDADD = \
   $(LIBDINGOCOIN_SERVER) \
+  $(LIBDINGOCOIN_WALLET) \
   $(LIBDINGOCOIN_COMMON) \
   $(LIBUNIVALUE) \
   $(LIBDINGOCOIN_UTIL) \
-  $(LIBDINGOCOIN_WALLET) \
   $(LIBDINGOCOIN_ZMQ) \
   $(LIBDINGOCOIN_CONSENSUS) \
   $(LIBDINGOCOIN_CRYPTO) \

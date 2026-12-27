@@ -79,6 +79,37 @@ static bool equal_sets(CoinSet a, CoinSet b)
     return ret.first == a.end() && ret.second == b.end();
 }
 
+BOOST_AUTO_TEST_CASE(bip39_wallet_restore_and_branch_derivation)
+{
+    const SecureString mnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
+    const SecureString passphrase("TREZOR");
+    CWallet firstWallet;
+    CWallet secondWallet;
+
+    BOOST_REQUIRE(firstWallet.RestoreBIP39Wallet(mnemonic, passphrase));
+    BOOST_REQUIRE(secondWallet.RestoreBIP39Wallet(mnemonic, passphrase));
+    BOOST_CHECK(firstWallet.IsBIP44Enabled());
+    BOOST_CHECK(secondWallet.IsBIP44Enabled());
+
+    std::set<CKeyID> firstKeys;
+    std::set<CKeyID> secondKeys;
+    firstWallet.GetKeys(firstKeys);
+    secondWallet.GetKeys(secondKeys);
+    BOOST_CHECK_EQUAL(firstKeys.size(), 1);
+    BOOST_CHECK(firstKeys == secondKeys);
+
+    CPubKey nextReceive;
+    CPubKey firstChange;
+    {
+        LOCK(firstWallet.cs_wallet);
+        nextReceive = firstWallet.GenerateNewKey(false);
+        firstChange = firstWallet.GenerateNewKey(true);
+    }
+    BOOST_CHECK(nextReceive != firstChange);
+    BOOST_CHECK_EQUAL(firstWallet.mapKeyMetadata[nextReceive.GetID()].hdKeypath, "m/44'/3'/0'/0/1");
+    BOOST_CHECK_EQUAL(firstWallet.mapKeyMetadata[firstChange.GetID()].hdKeypath, "m/44'/3'/0'/1/0");
+}
+
 BOOST_AUTO_TEST_CASE(coin_selection_tests)
 {
     CoinSet setCoinsRet, setCoinsRet2;

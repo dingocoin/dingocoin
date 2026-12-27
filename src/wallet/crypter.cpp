@@ -143,6 +143,37 @@ static bool DecryptKey(const CKeyingMaterial& vMasterKey, const std::vector<unsi
     return key.VerifyPubKey(vchPubKey);
 }
 
+bool CCryptoKeyStore::EncryptWalletSecretWithKey(const CKeyingMaterial& masterKey,
+    const CKeyingMaterial& plaintext, const uint256& iv,
+    std::vector<unsigned char, secure_allocator<unsigned char> >& ciphertext)
+{
+    std::vector<unsigned char> encrypted;
+    if (!EncryptSecret(masterKey, plaintext, iv, encrypted))
+        return false;
+    ciphertext.assign(encrypted.begin(), encrypted.end());
+    return true;
+}
+
+bool CCryptoKeyStore::EncryptWalletSecret(const CKeyingMaterial& plaintext, const uint256& iv,
+    std::vector<unsigned char, secure_allocator<unsigned char> >& ciphertext) const
+{
+    LOCK(cs_KeyStore);
+    if (!IsCrypted() || vMasterKey.empty())
+        return false;
+    return EncryptWalletSecretWithKey(vMasterKey, plaintext, iv, ciphertext);
+}
+
+bool CCryptoKeyStore::DecryptWalletSecret(
+    const std::vector<unsigned char, secure_allocator<unsigned char> >& ciphertext,
+    const uint256& iv, CKeyingMaterial& plaintext) const
+{
+    LOCK(cs_KeyStore);
+    if (!IsCrypted() || vMasterKey.empty())
+        return false;
+    std::vector<unsigned char> encrypted(ciphertext.begin(), ciphertext.end());
+    return ::DecryptSecret(vMasterKey, encrypted, iv, plaintext);
+}
+
 bool CCryptoKeyStore::SetCrypted()
 {
     LOCK(cs_KeyStore);
